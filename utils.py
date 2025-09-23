@@ -2,11 +2,9 @@
 All utility functions (previously static methods) for IP Lookup Utility.py
 """
 
-from webbrowser import open as w_open
 import tkinter.messagebox as messagebox
 import ipaddress
 import requests
-import json
 
 
 def is_valid_ip_address(address: str, ip_type: int) -> bool:
