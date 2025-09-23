@@ -17,7 +17,6 @@ For more information about IP addresses, please refer to the [IP Address Wikiped
 - An about menu with options for checking for updates using the GitHub API.
 - A button linking to the repository for public contributions.
 - Other details such as version information and a reference to ip-api.com.
-- Potentially more in future.
 
 ### PIP Dependencies (To install, open cmd and type `pip install <package-name>`)
 - `public_ip`: Library to retrieve the user's public IP address. [GitHub Link](https://github.com/vterron/public-ip)
