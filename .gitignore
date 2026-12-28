@@ -1,0 +1,12 @@
+# PyInstaller output (attach builds to a GitHub release instead)
+/build/
+/dist/
+*.spec
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Virtual environments
+.venv/
+venv/

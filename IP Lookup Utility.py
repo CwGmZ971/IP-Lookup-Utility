@@ -35,7 +35,7 @@ class IPLookupApp:
         self.context_menu = None
         self.website_entry = None
         self.cache = {}
-        self.ver = "2.5.0"
+        self.ver = "2.6.0"
         self.about_window = None
         self.root = tk.Tk()
         self.root.title(f"IP Lookup Application ({self.ver})")
