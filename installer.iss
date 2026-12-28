@@ -28,6 +28,8 @@ UninstallDisplayIcon={app}\{#AppExe}
 WizardStyle=modern
 OutputDir=dist
 OutputBaseFilename=IPLookupSetup
+; Writes a log to the user's Temp folder (Setup Log <date> #<number>.txt).
+SetupLogging=yes
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -50,35 +52,165 @@ Filename: "{app}\{#AppExe}"; WorkingDir: "{app}"; Description: "{cm:LaunchProgra
 
 [Code]
 const
+  { Must match AppId above, followed by _is1. }
+  NewKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{0ED78847-E994-4320-9B9A-4A4B9AAD7922}_is1';
+  { Versions up to 2.5.0 used an NSIS installer, which registered itself here. }
   OldKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\IP Lookup Utility';
 
-{ Versions up to 2.5.0 used an NSIS installer that Inno Setup knows nothing
-  about. Remove that copy first so people don't end up with two. }
+{ Ask before reinstalling the same version or going back to an older one. }
+function InitializeSetup(): Boolean;
+var
+  Installed: String;
+  InstalledVer, ThisVer: Int64;
+  Order: Integer;
+begin
+  Result := True;
+  if WizardSilent then
+    Exit;
+  if not RegQueryStringValue(HKLM, NewKey, 'DisplayVersion', Installed) then
+    Exit;
+  if not (StrToVersion(Installed, InstalledVer) and StrToVersion('{#AppVersion}', ThisVer)) then
+    Exit;
+
+  Order := ComparePackedVersion(ThisVer, InstalledVer);
+  if Order = 0 then
+    Result := MsgBox('{#AppName} ' + Installed + ' is already installed.' + #13#10#13#10 +
+                     'Do you want to reinstall it?', mbConfirmation, MB_YESNO) = IDYES
+  else if Order < 0 then
+    Result := MsgBox('A newer version of {#AppName} (' + Installed + ') is already installed.' + #13#10#13#10 +
+                     'Do you want to replace it with version {#AppVersion}?',
+                     mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+end;
+
+{ Find the old uninstaller. It may be registered under this account, another
+  account (if a different admin approved the install), or the whole machine. }
+function FindOldUninstaller(): String;
+var
+  Users: TArrayOfString;
+  I: Integer;
+begin
+  Result := '';
+  if RegQueryStringValue(HKCU, OldKey, 'UninstallString', Result) then
+  begin
+    Result := RemoveQuotes(Result);
+    if FileExists(Result) then Exit;
+  end;
+  if RegQueryStringValue(HKLM32, OldKey, 'UninstallString', Result) then
+  begin
+    Result := RemoveQuotes(Result);
+    if FileExists(Result) then Exit;
+  end;
+  if RegGetSubkeyNames(HKU, '', Users) then
+    for I := 0 to GetArrayLength(Users) - 1 do
+      if RegQueryStringValue(HKU, Users[I] + '\' + OldKey, 'UninstallString', Result) then
+      begin
+        Result := RemoveQuotes(Result);
+        if FileExists(Result) then Exit;
+      end;
+  { Not registered: try the folder it used by default. }
+  Result := ExpandConstant('{commonpf32}\{#AppName}\uninstall.exe');
+  if not FileExists(Result) then
+    Result := '';
+end;
+
+{ Windows won't open a running program for writing. }
+function IsRunning(const FileName: String): Boolean;
+var
+  Stream: TFileStream;
+begin
+  Result := False;
+  if not FileExists(FileName) then
+    Exit;
+  try
+    Stream := TFileStream.Create(FileName, $0012); { read/write, exclusive }
+    Stream.Free;
+  except
+    Result := True;
+  end;
+end;
+
+{ Remove entries and shortcuts that point at the old copy. }
+procedure CleanOldTraces();
+var
+  Users: TArrayOfString;
+  I: Integer;
+  Menu: String;
+begin
+  RegDeleteKeyIncludingSubkeys(HKCU, OldKey);
+  RegDeleteKeyIncludingSubkeys(HKLM32, OldKey);
+  if RegGetSubkeyNames(HKU, '', Users) then
+    for I := 0 to GetArrayLength(Users) - 1 do
+      RegDeleteKeyIncludingSubkeys(HKU, Users[I] + '\' + OldKey);
+
+  for I := 0 to 1 do
+  begin
+    if I = 0 then
+      Menu := ExpandConstant('{userprograms}\{#AppName}')
+    else
+      Menu := ExpandConstant('{commonprograms}\{#AppName}');
+    DeleteFile(Menu + '\IP Lookup Utility.lnk');
+    DeleteFile(Menu + '\IP Lookup Utility Website.lnk');
+    DeleteFile(Menu + '\Uninstall IP Lookup Utility.lnk');
+    RemoveDir(Menu);
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Uninstaller: String;
+  Uninstaller, Dir: String;
   ResultCode: Integer;
 begin
   Result := '';
-  if not RegQueryStringValue(HKLM32, OldKey, 'UninstallString', Uninstaller) then
-    if not RegQueryStringValue(HKCU, OldKey, 'UninstallString', Uninstaller) then
-      Exit;
-
-  Uninstaller := RemoveQuotes(Uninstaller);
-  if not FileExists(Uninstaller) then
-    Exit;
-
-  { _?= makes the NSIS uninstaller run in place, so we can wait for it. It must
-    be the last parameter and must not be quoted, even with spaces in the path. }
-  if (not Exec(Uninstaller, '/S _?=' + ExtractFileDir(Uninstaller), '',
-               SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+  Uninstaller := FindOldUninstaller();
+  if Uninstaller = '' then
   begin
-    Result := 'The previous version could not be removed. Close IP Lookup Utility, ' +
-              'uninstall it from Windows Settings, then run this setup again.';
+    Log('Old NSIS version: not found.');
+    CleanOldTraces();
     Exit;
   end;
 
-  { Running in place means it can't delete itself. }
+  Dir := ExtractFileDir(Uninstaller);
+  Log('Old NSIS version: found in ' + Dir);
+
+  while IsRunning(Dir + '\IP Lookup Utility.exe') or IsRunning(Dir + '\IP_Lookup_Utility.exe') do
+    if SuppressibleMsgBox('The old version of {#AppName} is open. Close it, then click Retry.',
+                          mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
+    begin
+      Result := 'The old version of {#AppName} is still open. Close it, then run this setup again.';
+      Exit;
+    end;
+
+  { _?= makes the NSIS uninstaller run in place, so we can wait for it. It must
+    be the last parameter and must not be quoted, even with spaces in the path. }
+  if Exec(Uninstaller, '/S _?=' + Dir, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Log('Old NSIS version: uninstaller exit code ' + IntToStr(ResultCode))
+  else
+    Log('Old NSIS version: uninstaller failed to start: ' + SysErrorMessage(ResultCode));
+
+  { It reports success even when files are left behind, so clear up whatever
+    remains. Only names the app installed are touched, in case the user chose a
+    folder that holds other things. }
+  DelTree(Dir + '\_internal', True, True, True);
+  DeleteFile(Dir + '\Icon\LOGO.ico');
+  RemoveDir(Dir + '\Icon');
+  DeleteFile(Dir + '\IP Lookup Utility.exe');
+  DeleteFile(Dir + '\IP_Lookup_Utility.exe');
+  DeleteFile(Dir + '\IP Lookup Utility website.url');
+  DeleteFile(Dir + '\LICENSE');
+  DeleteFile(Dir + '\LICENSE.txt');
+  DeleteFile(Dir + '\README.md');
   DeleteFile(Uninstaller);
-  RemoveDir(ExtractFileDir(Uninstaller));
+  RemoveDir(Dir);
+
+  if FileExists(Dir + '\IP Lookup Utility.exe') or FileExists(Dir + '\IP_Lookup_Utility.exe')
+     or DirExists(Dir + '\_internal') then
+  begin
+    Log('Old NSIS version: files are still there.');
+    Result := 'The old version could not be fully removed. Delete this folder, then run this setup again:' + #13#10#13#10 +
+              Dir;
+    Exit;
+  end;
+
+  CleanOldTraces();
+  Log('Old NSIS version: removed.');
 end;
